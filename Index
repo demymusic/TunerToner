@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Bullseye Pro — Pitch • Tone • Consistency (Touch Faders)</title>
+<style>
+  :root{--bg:#0f1115;--panel:#171a22;--ink:#e6edf3;--muted:#96a0aa;--acc:#00c8ff;--grid:#2a303a;--ok:#00d27a}
+  *{box-sizing:border-box} html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:ui-sans-serif,system-ui,Segoe UI,Roboto,Helvetica,Arial;display:flex;flex-direction:column}
+  #controls{padding:10px 12px;background:var(--panel);display:grid;grid-template-columns:repeat(auto-fit,minmax(980px,1fr));gap:12px;border-bottom:1px solid #1f2430}
+  .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  label{font-size:13px;color:var(--muted);min-width:140px}
+  select,input[type=number],input[type=range]{padding:6px 8px;background:#0f131a;color:var(--ink);border:1px solid #2a303a;border-radius:10px}
+  input[type=number]{width:110px} input[type=range]{width:260px;max-width:360px}
+  .group{padding:8px 10px;border:1px solid #232a36;border-radius:12px}
+  .live{color:#b5c0ca;font-size:12px;white-space:nowrap}
+  #meter{width:170px;height:10px;background:#0f131a;border:1px solid #2a303a;border-radius:10px;overflow:hidden}
+  #meter>div{height:100%;background:linear-gradient(90deg,#2fd,#0cf);width:0%}
+  #status{font-weight:700;text-align:right}
+  #tuner{flex:1;display:block;width:100%;height:calc(100vh - 420px)}
+  #gate{position:fixed;inset:0;display:grid;place-items:center;background:linear-gradient(180deg,rgba(15,17,21,.75),rgba(15,17,21,.95));backdrop-filter:blur(6px)}
+  #startBtn{padding:14px 18px;font-size:16px;font-weight:700;color:#001018;background:var(--acc);border:none;border-radius:12px;cursor:pointer;box-shadow:0 8px 24px rgba(0,200,255,.25)}
+  #startBtn:active{transform:translateY(1px)}
+  #debug{max-height:200px;overflow:auto;background:#0c0f14;border-top:1px solid #202633;padding:8px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;font-size:12px;line-height:1.35}
+  .pill{padding:2px 8px;border-radius:999px;background:#0f131a;border:1px solid #2a303a}
+  .ok{color:var(--ok);border-color:#0b3}
+</style>
+</head>
+<body>
+  <div id="controls">
+    <!-- Top line -->
+    <div class="row">
+      <label>X = Pitch (cents)</label>
+      <span class="live pill">Cents: <span id="centsLive">—</span></span>
+      <span class="live pill">Note: <span id="noteLive">—</span></span>
+      <span class="live pill">YIN: <span id="clarityLive">—</span></span>
+      <label>A4 (Hz)</label><input id="a4" type="range" min="410" max="470" step="0.5" value="440"><input id="a4Num" type="number" min="410" max="470" step="0.5" value="440">
+      <span class="live pill">RMS</span><div id="meter"><div id="meterFill"></div></div><span id="rmsTxt" class="live">0.000</span>
+      <div style="margin-left:auto" id="status">Initializing…</div>
+    </div>
+
+    <!-- Pitch engine -->
+    <div class="row group">
+      <label>Pitch Method</label>
+      <select id="pMethod"><option value="yin">YIN</option><option value="mpm">MPM</option><option value="hybrid" selected>Hybrid</option></select>
+      <label>EMA α</label><input id="pSmooth" type="range" min="0" max="1" step="0.01" value="0.15"><input id="pSmoothNum" type="number" min="0" max="1" step="0.01" value="0.15">
+      <label>HS Harmonics</label><input id="hsHarm" type="range" min="1" max="10" step="1" value="6"><input id="hsHarmNum" type="number" min="1" max="10" step="1" value="6">
+      <label>HS Window (¢)</label><input id="hsWin" type="range" min="10" max="120" step="1" value="35"><input id="hsWinNum" type="number" min="10" max="120" step="1" value="35">
+      <label>Hybrid W<sub>HS</sub></label><input id="hybW" type="range" min="0" max="1" step="0.05" value="0.7"><input id="hybWNum" type="number" min="0" max="1" step="0.05" value="0.7">
+      <label>Kalman</label><select id="kalmanOn"><option value="off">Off</option><option value="on" selected>On</option></select>
+      <label>Q (proc)</label><input id="kQ" type="range" min="1e-6" max="1e-2" step="1e-6" value="0.0005"><input id="kQNum" type="number" min="0.000001" max="0.01" step="0.000001" value="0.0005">
+      <label>R base</label><input id="kR" type="range" min="1" max="200" step="1" value="40"><input id="kRNum" type="number" min="1" max="200" step="1" value="40">
+      <span class="live pill">f₀: <span id="f0Live">—</span> Hz</span>
+    </div>
+
+    <!-- Adaptive A4 -->
+    <div class="row group">
+      <label>Adaptive A4</label>
+      <select id="a4Adapt"><option value="off" selected>Off</option><option value="on">On</option></select>
+      <label>Adapt rate (¢/s)</label><input id="a4Rate" type="range" min="0" max="5" step="0.1" value="1.0"><input id="a4RateNum" type="number" min="0" max="5" step="0.1" value="1.0">
+      <label>Gate clarity ≥</label><input id="a4Gate" type="range" min="0" max="1" step="0.01" value="0.85"><input id="a4GateNum" type="number" min="0" max="1" step="0.01" value="0.85">
+      <button id="snapA4" style="padding:6px 10px;border-radius:10px;border:1px solid #2a303a;background:#0f131a;color:var(--ink)">Snap A4 to current</button>
+      <span class="live">A4 drift: <span id="a4Drift">0.00</span> ¢</span>
+    </div>
+
+    <!-- Y axis -->
+    <div class="row group">
+      <label>Y Metric</label>
+      <select id="yMetric">
+        <option value="formantF1">Formant F1 (Hz)</option>
+        <option value="formantF2">Formant F2 (Hz)</option>
+        <option value="absCentroid">Spectral Centroid (Hz)</option>
+        <option value="relCentroid" selected>Rel. Centroid (Hz above f₀)</option>
+        <option value="yinClarity">YIN Clarity (0–1)</option>
+      </select>
+      <label>Target</label><input id="yTarget" type="range"><input id="yTargetNum" type="number">
+      <label>Range ±</label><input id="yRange" type="range"><input id="yRangeNum" type="number">
+      <label>Map</label><select id="yMap"><option value="linear">Linear</option><option value="soft" selected>Soft</option><option value="power">Power</option></select>
+      <label>Curve</label><input id="yCurve" type="range" min="0.1" max="5" step="0.1" value="2"><input id="yCurveNum" type="number" min="0.1" max="5" step="0.1" value="2">
+      <label>Smooth α</label><input id="ySmooth" type="range" min="0" max="1" step="0.01" value="0.2"><input id="ySmoothNum" type="number" min="0" max="1" step="0.01" value="0.2">
+      <span class="live pill">Live Y: <span id="yLive">—</span></span>
+    </div>
+
+    <!-- Z axis (size) -->
+    <div class="row group">
+      <label>Z Metric (size)</label>
+      <select id="zMetric">
+        <option value="formantF1">Formant F1 (Hz)</option>
+        <option value="formantF2">Formant F2 (Hz)</option>
+        <option value="absCentroid">Spectral Centroid (Hz)</option>
+        <option value="relCentroid" selected>Rel. Centroid (Hz above f₀)</option>
+        <option value="yinClarity">YIN Clarity (0–1)</option>
+      </select>
+      <label>Target</label><input id="zTarget" type="range"><input id="zTargetNum" type="number">
+      <label>Range ±</label><input id="zRange" type="range"><input id="zRangeNum" type="number">
+      <label>Map</label><select id="zMap"><option value="linear">Linear</option><option value="soft" selected>Soft</option><option value="power">Power</option></select>
+      <label>Curve</label><input id="zCurve" type="range" min="0.1" max="5" step="0.1" value="1.2"><input id="zCurveNum" type="number" min="0.1" max="5" step="0.1" value="1.2">
+      <label>Smooth α</label><input id="zSmooth" type="range" min="0" max="1" step="0.01" value="0.2"><input id="zSmoothNum" type="number" min="0" max="1" step="0.01" value="0.2">
+      <label>Min Ø (mm)</label><input id="zMinMm" type="range" min="2" max="15" step="0.5" value="5"><input id="zMinMmNum" type="number" min="2" max="15" step="0.5" value="5">
+      <label>Max Ø (px)</label><input id="zMaxPx" type="range" min="80" max="320" step="5" value="180"><input id="zMaxPxNum" type="number" min="80" max="320" step="5" value="180">
+      <span class="live pill">Live Z: <span id="zLive">—</span> • Ø <span id="diamLive">—</span> px</span>
+    </div>
+
+    <!-- Consistency & Lock -->
+    <div class="row group">
+      <label>Jitter Window (s)</label><input id="jitWin" type="range" min="0.2" max="3" step="0.1" value="0.8"><input id="jitWinNum" type="number" min="0.2" max="3" step="0.1" value="0.8">
+      <label>Pitch norm (¢)</label><input id="pjNorm" type="range" min="2" max="40" step="1" value="6"><input id="pjNormNum" type="number" min="2" max="40" step="1" value="6">
+      <label>Tone norm (Y)</label><input id="tjNorm" type="range" min="0.05" max="0.8" step="0.01" value="0.18"><input id="tjNormNum" type="number" min="0.05" max="0.8" step="0.01" value="0.18">
+      <label>Pitch wt</label><input id="wPitch" type="range" min="0" max="1" step="0.05" value="0.6"><input id="wPitchNum" type="number" min="0" max="1" step="0.05" value="0.6">
+      <label>Tone wt</label><input id="wTone" type="range" min="0" max="1" step="0.05" value="0.4"><input id="wToneNum" type="number" min="0" max="1" step="0.05" value="0.4">
+      <label>Trail min (ms)</label><input id="trailBase" type="range" min="100" max="4000" step="50" value="500"><input id="trailBaseNum" type="number" min="100" max="4000" step="50" value="500">
+      <label>Trail max (ms)</label><input id="trailMax" type="range" min="800" max="10000" step="100" value="3000"><input id="trailMaxNum" type="number" min="800" max="10000" step="100" value="3000">
+      <span class="live pill">PJ: <span id="pjLive">—</span>¢</span>
+      <span class="live pill">TJ: <span id="tjLive">—</span></span>
+      <span class="live pill">Stab: <span id="stabLive">—</span></span>
+      <span class="live pill">Trail: <span id="trailLive">—</span> ms</span>
+    </div>
+
+    <div class="row group">
+      <label>Lock thresholds</label>
+      <label>|Pitch| ≤ (¢)</label><input id="lockPitch" type="range" min="2" max="25" step="1" value="5"><input id="lockPitchNum" type="number" min="2" max="25" step="1" value="5">
+      <label>|Y diff| ≤</label><input id="lockY" type="range" min="0.05" max="0.6" step="0.01" value="0.15"><input id="lockYNum" type="number" min="0.05" max="0.6" step="0.01" value="0.15">
+      <label>Stability ≥</label><input id="lockStab" type="range" min="0.6" max="1" step="0.01" value="0.9"><input id="lockStabNum" type="number" min="0.6" max="1" step="0.01" value="0.9">
+      <label>Hold (s)</label><input id="lockHold" type="range" min="0.5" max="5" step="0.1" value="2.0"><input id="lockHoldNum" type="number" min="0.5" max="5" step="0.1" value="2.0">
+      <span class="live pill ok" id="lockState">LOCK: —</span>
+      <span class="live pill">Best hold: <span id="bestHold">0.0</span>s</span>
+      <span class="live pill">Locks: <span id="lockCount">0</span></span>
+    </div>
+
+    <div id="status" class="row">Ready…</div>
+  </div>
+
+  <canvas id="tuner"></canvas>
+
+  <div id="debug"></div>
+
+  <div id="gate" aria-hidden="false">
+    <div>
+      <button id="startBtn">Start (Microphone)</button>
+      <div class="hint" style="color:#96a0aa;margin-top:10px;text-align:center">Touch-friendly sliders. File-safe. Allow mic when prompted.</div>
+    </div>
+  </div>
+
+<script>
+/* ===== Canvas ===== */
+const canvas=document.getElementById('tuner');
+const ctx=canvas.getContext('2d',{alpha:false});
+function resize(){ canvas.width=window.innerWidth; const ch=document.getElementById('controls').offsetHeight + document.getElementById('debug').offsetHeight; canvas.height=Math.max(360, window.innerHeight - ch); }
+window.addEventListener('resize', resize); setTimeout(resize,0);
+
+/* ===== UI utils ===== */
+function bindPair(sl,num,on){ const sync=(el)=>{ const v=+el.value; sl.value=num.value=String(v); on(v); }; sl.addEventListener('input',()=>sync(sl)); num.addEventListener('input',()=>sync(num)); }
+function clamp(v,lo,hi){ return Math.min(hi, Math.max(lo, v)); }
+function curveMap(x, kind, k){ if(kind==='linear') return x; if(kind==='soft'){ const a=Math.max(0.1,+k||2); return Math.tanh(a*x)/Math.tanh(a); } if(kind==='power'){ const g=Math.max(0.1,+k||1.2); const s=Math.sign(x); return s*Math.pow(Math.abs(x),g); } return x; }
+function mmToPx(mm){ const el=document.createElement('div'); el.style.position='absolute'; el.style.visibility='hidden'; el.style.width=mm+'mm'; document.body.appendChild(el); const px=el.getBoundingClientRect().width; el.remove(); return px||mm*3.78; }
+
+/* ===== Elements ===== */
+const statusEl=document.getElementById('status'), debugEl=document.getElementById('debug');
+const centsLive=document.getElementById('centsLive'), noteLive=document.getElementById('noteLive'), clarityLive=document.getElementById('clarityLive'), f0Live=document.getElementById('f0Live');
+const meterFill=document.getElementById('meterFill'), rmsTxt=document.getElementById('rmsTxt');
+
+const a4El=document.getElementById('a4'), a4Num=document.getElementById('a4Num'); bindPair(a4El,a4Num,v=>A4=v); let A4=+a4Num.value;
+
+const pMethod=document.getElementById('pMethod');
+const pSmooth=document.getElementById('pSmooth'), pSmoothNum=document.getElementById('pSmoothNum'); let pitchEMA=+pSmoothNum.value; bindPair(pSmooth,pSmoothNum,v=>pitchEMA=v);
+const hsHarm=document.getElementById('hsHarm'), hsHarmNum=document.getElementById('hsHarmNum'); let hsCount=+hsHarmNum.value; bindPair(hsHarm,hsHarmNum,v=>hsCount=v);
+const hsWin=document.getElementById('hsWin'), hsWinNum=document.getElementById('hsWinNum'); let hsWindow=+hsWinNum.value; bindPair(hsWin,hsWinNum,v=>hsWindow=v);
+const hybW=document.getElementById('hybW'), hybWNum=document.getElementById('hybWNum'); let hybWeight=+hybWNum.value; bindPair(hybW,hybWNum,v=>hybWeight=v);
+
+const kalmanOn=document.getElementById('kalmanOn');
+const kQ=document.getElementById('kQ'), kQNum=document.getElementById('kQNum'); let kQv=+kQNum.value; bindPair(kQ,kQNum,v=>kQv=v);
+const kR=document.getElementById('kR'), kRNum=document.getElementById('kRNum'); let kRv=+kRNum.value; bindPair(kR,kRNum,v=>kRv=v);
+
+const a4Adapt=document.getElementById('a4Adapt');
+const a4Rate=document.getElementById('a4Rate'), a4RateNum=document.getElementById('a4RateNum'); let a4RateVal=+a4RateNum.value; bindPair(a4Rate,a4RateNum,v=>a4RateVal=v);
+const a4Gate=document.getElementById('a4Gate'), a4GateNum=document.getElementById('a4GateNum'); let a4GateVal=+a4GateNum.value; bindPair(a4Gate,a4GateNum,v=>a4GateVal=v);
+const a4Drift=document.getElementById('a4Drift'); let a4CumCents=0;
+document.getElementById('snapA4').addEventListener('click',()=>{ if(lastPitch>0){ // set A4 so nearest note equals lastPitch
+  const r = Math.round(69 + 12*Math.log2(lastPitch/(A4||440))); const targetA4 = lastPitch / Math.pow(2, (r-69)/12);
+  A4 = clamp(targetA4, +a4Num.min, +a4Num.max); a4El.value=a4Num.value=String(A4); a4CumCents=0; }
+});
+
+const yMetric=document.getElementById('yMetric'), yTarget=document.getElementById('yTarget'), yTargetNum=document.getElementById('yTargetNum'), yRange=document.getElementById('yRange'), yRangeNum=document.getElementById('yRangeNum'), yMap=document.getElementById('yMap'), yCurve=document.getElementById('yCurve'), yCurveNum=document.getElementById('yCurveNum'), ySmooth=document.getElementById('ySmooth'), ySmoothNum=document.getElementById('ySmoothNum');
+bindPair(yCurve,yCurveNum,v=>{}); bindPair(ySmooth,ySmoothNum,v=>{});
+const zMetric=document.getElementById('zMetric'), zTarget=document.getElementById('zTarget'), zTargetNum=document.getElementById('zTargetNum'), zRange=document.getElementById('zRange'), zRangeNum=document.getElementById('zRangeNum'), zMap=document.getElementById('zMap'), zCurve=document.getElementById('zCurve'), zCurveNum=document.getElementById('zCurveNum'), zSmooth=document.getElementById('zSmooth'), zSmoothNum=document.getElementById('zSmoothNum'), zMinMm=document.getElementById('zMinMm'), zMinMmNum=document.getElementById('zMinMmNum'), zMaxPx=document.getElementById('zMaxPx'), zMaxPxNum=document.getElementById('zMaxPxNum');
+bindPair(zCurve,zCurveNum,v=>{}); bindPair(zSmooth,zSmoothNum,v=>{}); bindPair(zMinMm,zMinMmNum,v=>{minDiamPx=mmToPx(v)}); bindPair(zMaxPx,zMaxPxNum,v=>{});
+
+const jitWin=document.getElementById('jitWin'), jitWinNum=document.getElementById('jitWinNum'); bindPair(jitWin,jitWinNum,v=>{});
+const pjNorm=document.getElementById('pjNorm'), pjNormNum=document.getElementById('pjNormNum'); bindPair(pjNorm,pjNormNum,v=>{});
+const tjNorm=document.getElementById('tjNorm'), tjNormNum=document.getElementById('tjNormNum'); bindPair(tjNorm,tjNormNum,v=>{});
+const wPitch=document.getElementById('wPitch'), wPitchNum=document.getElementById('wPitchNum'); bindPair(wPitch,wPitchNum,v=>{});
+const wTone=document.getElementById('wTone'), wToneNum=document.getElementById('wToneNum'); bindPair(wTone,wToneNum,v=>{});
+const trailBase=document.getElementById('trailBase'), trailBaseNum=document.getElementById('trailBaseNum'); bindPair(trailBase,trailBaseNum,v=>{});
+const trailMax=document.getElementById('trailMax'), trailMaxNum=document.getElementById('trailMaxNum'); bindPair(trailMax,trailMaxNum,v=>{});
+
+const yLive=document.getElementById('yLive'), zLive=document.getElementById('zLive'), diamLive=document.getElementById('diamLive');
+const pjLive=document.getElementById('pjLive'), tjLive=document.getElementById('tjLive'), stabLive=document.getElementById('stabLive'), trailLive=document.getElementById('trailLive');
+
+const lockPitch=document.getElementById('lockPitch'), lockPitchNum=document.getElementById('lockPitchNum'); bindPair(lockPitch,lockPitchNum,v=>{});
+const lockY=document.getElementById('lockY'), lockYNum=document.getElementById('lockYNum'); bindPair(lockY,lockYNum,v=>{});
+const lockStab=document.getElementById('lockStab'), lockStabNum=document.getElementById('lockStabNum'); bindPair(lockStab,lockStabNum,v=>{});
+const lockHold=document.getElementById('lockHold'), lockHoldNum=document.getElementById('lockHoldNum'); bindPair(lockHold,lockHoldNum,v=>{});
+const lockState=document.getElementById('lockState'), bestHoldEl=document.getElementById('bestHold'), lockCountEl=document.getElementById('lockCount');
+
+const gate=document.getElementById('gate'); const startBtn=document.getElementById('startBtn');
+
+/* ===== Metric presets (expanded ranges) ===== */
+const PRESETS={
+  formantF1:{unit:'Hz',t:500,r:500,tMin:80,tMax:1800,rMin:50,rMax:2400,step:1},
+  formantF2:{unit:'Hz',t:1600,r:1200,tMin:400,tMax:5000,rMin:50,rMax:3000,step:1},
+  absCentroid:{unit:'Hz',t:1200,r:600,tMin:80,tMax:8000,rMin:10,rMax:4000,step:1},
+  relCentroid:{unit:'Hz',t:600,r:300,tMin:0,tMax:4000,rMin:10,rMax:2000,step:1},
+  yinClarity:{unit:'ratio',t:1.0,r:0.6,tMin:0,tMax:1,rMin:0.05,rMax:1,step:0.01}
+};
+const yState={}, zState={}; for(const k in PRESETS){ yState[k]={target:PRESETS[k].t,range:PRESETS[k].r}; zState[k]={target:PRESETS[k].t,range:PRESETS[k].r}; }
+function setPair(sl,nu,v,min,max,step){ sl.step=nu.step=step; sl.min=min; nu.min=min; sl.max=max; nu.max=max; const x=clamp(+v,+min,+max); sl.value=nu.value=String(x); return x; }
+function applyYUI(){ const p=PRESETS[yMetric.value], s=yState[yMetric.value]; s.target=setPair(yTarget,yTargetNum,s.target,p.tMin,p.tMax,p.step); s.range=setPair(yRange,yRangeNum,s.range,p.rMin,p.rMax,p.step); }
+function applyZUI(){ const p=PRESETS[zMetric.value], s=zState[zMetric.value]; s.target=setPair(zTarget,zTargetNum??zTarget,s.target,p.tMin,p.tMax,p.step); s.range=setPair(zRange,zRangeNum,s.range,p.rMin,p.rMax,p.step); }
+yMetric.addEventListener('input',applyYUI); zMetric.addEventListener('input',applyZUI); applyYUI(); applyZUI();
+
+yTarget.addEventListener('input',()=>{ const p=PRESETS[yMetric.value],s=yState[yMetric.value]; s.target=setPair(yTarget,yTargetNum,yTarget.value,p.tMin,p.tMax,p.step); });
+yTargetNum.addEventListener('input',()=>{ const p=PRESETS[yMetric.value],s=yState[yMetric.value]; s.target=setPair(yTarget,yTargetNum,yTargetNum.value,p.tMin,p.tMax,p.step); });
+yRange.addEventListener('input',()=>{ const p=PRESETS[yMetric.value],s=yState[yMetric.value]; s.range=setPair(yRange,yRangeNum,yRange.value,p.rMin,p.rMax,p.step); });
+yRangeNum.addEventListener('input',()=>{ const p=PRESETS[yMetric.value],s=yState[yMetric.value]; s.range=setPair(yRange,yRangeNum,yRangeNum.value,p.rMin,p.rMax,p.step); });
+
+zTarget.addEventListener('input',()=>{ const p=PRESETS[zMetric.value],s=zState[zMetric.value]; s.target=setPair(zTarget,zTargetNum??zTarget,zTarget.value,p.tMin,p.tMax,p.step); });
+zTargetNum.addEventListener('input',()=>{ const p=PRESETS[zMetric.value],s=zState[zMetric.value]; s.target=setPair(zTarget,zTargetNum??zTarget,zTargetNum.value,p.tMin,p.tMax,p.step); });
+zRange.addEventListener('input',()=>{ const p=PRESETS[zMetric.value],s=zState[zMetric.value]; s.range=setPair(zRange,zRangeNum,zRange.value,p.rMin,p.rMax,p.step); });
+zRangeNum.addEventListener('input',()=>{ const p=PRESETS[zMetric.value],s=zState[zMetric.value]; s.range=setPair(zRange,zRangeNum,zRangeNum.value,p.rMin,p.rMax,p.step); });
+
+/* ===== DSP State ===== */
+let audioCtx, analyser, scriptNode;
+const bufferSize=2048;
+const yinBuf=new Float32Array(bufferSize/2);
+let lastRMS=0, lastPitch=0, lastClarity=0, absCent=0, relCent=0, f1Hz=0, f2Hz=0;
+let prevF0=0; // EMA
+// Kalman
+let kx=new Float64Array([0,0]); // [f, v]
+let KP=new Float64Array([1,0,0,10]); // 2x2 as flat [a,b,c,d]
+function kalmanUpdate(z, dt, R){
+  // F = [[1,dt],[0,1]]; Q ~ diag([kQv*dt^2, kQv*dt]); H=[1,0]
+  const q = kQv; const Q11=q*dt*dt, Q22=q*dt;
+  const a=1, b=dt, c=0, d=1;
+  const x0=kx[0], x1=kx[1];
+  const p00=KP[0], p01=KP[1], p10=KP[2], p11=KP[3];
+  // Predict
+  const nx0=a*x0 + b*x1, nx1=c*x0 + d*x1;
+  const nP00=a*p00 + b*p10, nP01=a*p01 + b*p11, nP10=c*p00 + d*p10, nP11=c*p01 + d*p11;
+  // Add Q
+  let P00=nP00*a + nP01*c + Q11, P01=nP00*b + nP01*d, P10=nP10*a + nP11*c, P11=nP10*b + nP11*d + Q22;
+  // Update with z
+  const H0=1, H1=0; const S = P00*H0 + P01*H1; // = P00
+  const K0 = (S>1e-9)? P00/S : 0, K1 = (S>1e-9)? P10/S : 0;
+  const y = z - nx0;
+  const x0u = nx0 + K0*y, x1u = nx1 + K1*y;
+  const P00u = (1-K0*H0)*P00, P01u = (1-K0*H0)*P01, P10u = P10 - K1*P00, P11u = P11 - K1*P01;
+  kx[0]=x0u; kx[1]=x1u; KP[0]=P00u; KP[1]=P01u; KP[2]=P10u; KP[3]=P11u;
+  return x0u;
+}
+
+/* ===== Start mic ===== */
+startBtn.addEventListener('click', async ()=>{
+  try{
+    audioCtx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+    if(audioCtx.state==='suspended') await audioCtx.resume();
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    const src=audioCtx.createMediaStreamSource(stream);
+    analyser=audioCtx.createAnalyser(); analyser.fftSize=bufferSize; analyser.smoothingTimeConstant=0; analyser.minDecibels=-100; analyser.maxDecibels=-10; src.connect(analyser);
+    scriptNode=audioCtx.createScriptProcessor(bufferSize,1,1);
+    const mute=audioCtx.createGain(); mute.gain.value=0; src.connect(scriptNode); scriptNode.connect(mute); mute.connect(audioCtx.destination);
+    scriptNode.onaudioprocess=processAudio;
+    statusEl.textContent='Listening…'; gate.style.display='none'; setTimeout(resize,50);
+  }catch(e){ console.error(e); statusEl.textContent='Mic error: '+(e.message||e.name); }
+});
+
+/* ===== Audio process ===== */
+function processAudio(e){
+  const input=e.inputBuffer.getChannelData(0);
+  // RMS
+  let s=0; for(let i=0;i<input.length;i++){ const v=input[i]; s+=v*v; } lastRMS=Math.sqrt(s/(input.length||1))||0;
+  meterFill.style.width=Math.max(0,Math.min(100,lastRMS*200)).toFixed(1)+'%'; rmsTxt.textContent=lastRMS.toFixed(3);
+
+  // Pitch candidates
+  const yinRes=yinPitchAndClarity(input,audioCtx.sampleRate);
+  const mpmRes=mpmPitch(input,audioCtx.sampleRate);
+  let fCand = (pMethod.value==='yin') ? yinRes.f : (pMethod.value==='mpm') ? mpmRes.f : (yinRes.clarity >= (mpmRes.strength||0) ? yinRes.f : mpmRes.f);
+  // Harmonic refine
+  if(pMethod.value==='hybrid' && fCand>20){ const refined=harmonicRefine(analyser,fCand,hsCount,hsWindow); fCand = (1-hybWeight)*fCand + hybWeight*refined; }
+  // EMA
+  if(fCand>0){ prevF0 = pitchEMA*fCand + (1-pitchEMA)*(prevF0||fCand); }
+  let fMeas = (prevF0||0);
+  // Kalman (optional)
+  const dt = bufferSize/(audioCtx.sampleRate||48000);
+  if(kalmanOn.value==='on' && fMeas>0){
+    const clarity = Math.max(0.05, yinRes.clarity||0.05);
+    const R = kRv/(clarity*clarity); // better clarity -> lower measurement noise
+    fMeas = kalmanUpdate(fMeas, dt, R);
+  }
+  if(fMeas>20 && fMeas<5000) lastPitch=fMeas;
+  lastClarity = yinRes.clarity;
+
+  // Spectrum (linear mags)
+  const bins=analyser.frequencyBinCount; const nyq=audioCtx.sampleRate/2;
+  let mag;
+  if(analyser.getFloatFrequencyData){ const dB=new Float32Array(bins); analyser.getFloatFrequencyData(dB); mag=new Float32Array(bins); for(let i=0;i<bins;i++){ const di=dB[i]; mag[i]=(di<=-160||!isFinite(di))?0:Math.pow(10,di/20);} } else { const b=new Uint8Array(bins); analyser.getByteFrequencyData(b); mag=new Float32Array(bins); for(let i=0;i<bins;i++) mag[i]=b[i]/255; }
+
+  // Centroids
+  let sumM=0, sumF=0; for(let i=0;i<bins;i++){ const m=mag[i]; sumM+=m; sumF += (i*nyq/bins)*m; }
+  if(sumM>1e-12) absCent=(sumF/sumM)||absCent;
+  if(lastPitch>0){ let sr=0, sfr=0; for(let i=0;i<bins;i++){ const f=i*nyq/bins; if(f<lastPitch) continue; const m=mag[i], df=f-lastPitch; sr+=m; sfr+=df*m; } if(sr>1e-12) relCent=(sfr/sr)||relCent; }
+
+  // LPC formants
+  const fm=lpcFormants(input,audioCtx.sampleRate);
+  if(fm.f1>0) f1Hz = 0.7*f1Hz + 0.3*fm.f1 || fm.f1;
+  if(fm.f2>0) f2Hz = 0.7*f2Hz + 0.3*fm.f2 || fm.f2;
+
+  // Adaptive A4
+  if(a4Adapt.value==='on' && lastPitch>0 && lastClarity>=a4GateVal){
+    const midi = 69 + 12*Math.log2(lastPitch/(A4||440));
+    const cents = (midi - Math.round(midi))*100;
+    const step = a4RateVal * dt; // cents per frame
+    a4CumCents += step * cents;
+    const factor = Math.pow(2, (step*cents)/1200);
+    A4 = clamp(A4*factor, +a4Num.min, +a4Num.max);
+    a4El.value=a4Num.value=String(A4);
+    a4Drift.textContent = a4CumCents.toFixed(2);
+  }
+}
+
+/* ===== Pitch helpers ===== */
+function yinPitchAndClarity(buffer,sr){
+  const maxTau=yinBuf.length-1; if(buffer.length<yinBuf.length*2) return {f:0,clarity:0};
+  yinBuf[0]=0;
+  for(let tau=1;tau<=maxTau;tau++){ let sum=0; for(let i=0;i<=maxTau;i++){ const d=buffer[i]-buffer[i+tau]; sum+=d*d; } yinBuf[tau]=sum; }
+  let run=0; for(let tau=1;tau<=maxTau;tau++){ run+=yinBuf[tau]; yinBuf[tau]=(yinBuf[tau]*tau)/(run||1e-12); }
+  const thr=0.1; let tau=2, best=2;
+  for(;tau<=maxTau;tau++){
+    if(yinBuf[tau] < yinBuf[best]) best=tau;
+    if(yinBuf[tau] < thr){ while(tau+1<=maxTau && yinBuf[tau+1]<yinBuf[tau]) tau++; const t=parabolic(yinBuf,tau); const f=sr/t; const c=Math.max(0,Math.min(1,1 - yinBuf[tau])); return (f>20&&f<5000)?{f,clarity:c}:{f:0,clarity:0}; }
+  }
+  return {f:0, clarity:Math.max(0,Math.min(1,1 - yinBuf[best]))};
+}
+function mpmPitch(buffer,sr){
+  const N=Math.min(2048,buffer.length);
+  const nsdf=new Float32Array(N);
+  let m=0; for(let i=0;i<N;i++) m+=buffer[i]*buffer[i];
+  if(m<=1e-9) return {f:0,strength:0};
+  for(let tau=0;tau<N;tau++){
+    let ac=0, s=0;
+    for(let i=0;i<N-tau;i++){ const x=buffer[i], y=buffer[i+tau]; ac+=x*y; s+=x*x + y*y; }
+    nsdf[tau]=(s>1e-9)?(2*ac/s):0;
+  }
+  let best=0,val=0; for(let i=2;i<N-2;i++){ if(nsdf[i]>nsdf[i-1]&&nsdf[i]>=nsdf[i+1]&&nsdf[i]>0.2){ if(nsdf[i]>val){val=nsdf[i];best=i;} } }
+  if(best<=0) return {f:0,strength:0};
+  const t=parabolic(nsdf,best); const f=sr/t; return (f>20&&f<5000)?{f,strength:val}:{f:0,strength:0};
+}
+function parabolic(arr,x){ const x0=Math.max(1,x-1), x2=Math.min(arr.length-1,x+1); const s0=arr[x0], s1=arr[x], s2=arr[x2]; const a=(s0+s2-2*s1)/2; if(a===0) return x; const b=(s2-s0)/2; const v=x - b/(2*a); return Math.max(1, Math.min(arr.length-1, v)); }
+function harmonicRefine(analyser,f0,harmonics,winCents){
+  const bins=analyser.frequencyBinCount, nyq=analyser.context.sampleRate/2, binHz=nyq/bins;
+  let mag; if(analyser.getFloatFrequencyData){ const dB=new Float32Array(bins); analyser.getFloatFrequencyData(dB); mag=new Float32Array(bins); for(let i=0;i<bins;i++){ const di=dB[i]; mag[i]=(di<=-160||!isFinite(di))?0:Math.pow(10,di/20);} } else { const b=new Uint8Array(bins); analyser.getByteFrequencyData(b); mag=new Float32Array(bins); for(let i=0;i<bins;i++) mag[i]=b[i]/255; }
+  const lo=f0*Math.pow(2,-winCents/1200), hi=f0*Math.pow(2,winCents/1200);
+  const steps=25; let bestF=f0,bestS=-1;
+  for(let t=0;t<=steps;t++){
+    const f=lo*Math.pow(hi/lo,t/steps); let s=0;
+    for(let k=1;k<=harmonics;k++){ const fk=f*k; if(fk>=nyq) break; const i=fk/binHz; const i0=Math.floor(i), frac=i-i0; const m0=mag[i0]||0,m1=mag[i0+1]||0; const mk=m0+(m1-m0)*frac; s+=mk/(1+0.12*(k-1)); }
+    if(s>bestS){ bestS=s; bestF=f; }
+  }
+  return bestF;
+}
+
+/* ===== LPC → F1/F2 ===== */
+function lpcFormants(frame, fs){
+  const N=Math.min(1024,frame.length); if(N<256) return {f1:0,f2:0};
+  const pre=0.97,x=new Float32Array(N); let pv=0;
+  for(let i=0;i<N;i++){ const s=frame[i]; const pe=s-pre*pv; pv=s; const w=0.54-0.46*Math.cos(2*Math.PI*i/(N-1)); x[i]=pe*w; }
+  const p=16,r=new Float64Array(p+1);
+  for(let k=0;k<=p;k++){ let sum=0; for(let n=0;n<N-k;n++) sum+=x[n]*x[n+k]; r[k]=sum; }
+  if(r[0]<=1e-9) return {f1:0,f2:0};
+  const a=new Float64Array(p+1), e=new Float64Array(p+1), k=new Float64Array(p+1); e[0]=r[0];
+  for(let i=1;i<=p;i++){ let acc=r[i]; for(let j=1;j<i;j++) acc-=a[j]*r[i-j]; k[i]=acc/(e[i-1]||1e-12); a[i]=k[i]; for(let j=1;j<i;j++) a[j]=a[j]-k[i]*a[i-j]; e[i]=(1-k[i]*k[i])*e[i-1]; }
+  const M=1024,mags=new Float32Array(M),freqs=new Float32Array(M);
+  for(let m=1;m<M;m++){ const w=Math.PI*m/M; let re=1,im=0; for(let i=1;i<=p;i++){ const re_i=Math.cos(w*i), im_i=-Math.sin(w*i); re+=a[i]*re_i; im+=a[i]*im_i; } const den=Math.hypot(re,im); mags[m]=den>1e-12?1/den:0; freqs[m]=w*fs/(2*Math.PI); }
+  const peaks=[]; for(let i=2;i<M-2;i++){ const f=freqs[i]; if(f<100||f>5000) continue; const v=mags[i]; if(v>mags[i-1]&&v>=mags[i+1]&&v>mags[i-2]&&v>=mags[i+2]) peaks.push({f,v}); }
+  peaks.sort((a,b)=>b.v-a.v); const sel=[]; for(const p0 of peaks){ if(sel.every(q=>Math.abs(q.f-p0.f)>=120)) sel.push(p0); if(sel.length>=8) break; } sel.sort((a,b)=>a.f-b.f);
+  let F1=0,F2=0; for(const p0 of sel){ if(!F1 && p0.f>=150 && p0.f<=1400){ F1=p0.f; break; } } for(const p0 of sel){ if(!F2 && p0.f>=500 && p0.f<=5000 && p0.f>F1+120){ F2=p0.f; break; } }
+  if(!F1 && sel[0]) F1=sel[0].f; if(!F2 && sel[1]) F2=sel[1].f;
+  return {f1:F1||0,f2:F2||0};
+}
+
+/* ===== Trail & Lock ===== */
+const hist=[]; function pushHist(t,c,y,win){ hist.push({t,c,y}); while(hist.length && (t-hist[0].t) > win*1000) hist.shift(); }
+function stdOf(arr,g){ if(arr.length<2) return 0; let m=0; for(const a of arr) m+=g(a); m/=arr.length; let v=0; for(const a of arr){ const d=g(a)-m; v+=d*d; } return Math.sqrt(v/arr.length); }
+
+let minDiamPx=mmToPx(+zMinMmNum.value);
+let trailBuf=[]; let lockStart=0, bestHold=0, lockCount=0;
+
+/* ===== Draw ===== */
+function drawStatic(locking){
+  const w=canvas.width,h=canvas.height,cx=w/2,cy=h/2;
+  ctx.fillStyle='#0b0d12'; ctx.fillRect(0,0,w,h);
+  ctx.lineWidth=2; ctx.strokeStyle= locking ? 'rgba(0,210,122,0.35)' : 'rgba(255,255,255,0.06)';
+  for(let r=80;r<=Math.min(cx,cy)-16;r+=80){ ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2); ctx.stroke(); }
+  ctx.strokeStyle='#2a303a'; ctx.fillStyle='#96a0aa'; ctx.lineWidth=2; ctx.font='12px ui-sans-serif,system-ui,Segoe UI,Roboto,Helvetica,Arial';
+  const xInset=70, halfSpanX=(w/2-xInset); const cyy=h/2;
+  [-50,-25,0,25,50].forEach(c=>{ const x=cx+(c/50)*halfSpanX; ctx.beginPath(); ctx.moveTo(x,cyy-12); ctx.lineTo(x,cyy+12); ctx.stroke(); const label=`${c}c`; const tw=ctx.measureText(label).width; ctx.fillText(label,x-tw/2,cyy+28); });
+  ctx.strokeStyle= locking ? 'rgba(0,210,122,0.5)' : 'rgba(0,200,255,0.22)'; ctx.beginPath(); ctx.moveTo(cx-14,cy); ctx.lineTo(cx+14,cy); ctx.stroke(); ctx.beginPath(); ctx.moveTo(cx,cy-14); ctx.lineTo(cx,cy+14); ctx.stroke();
+}
+
+function draw(){
+  const w=canvas.width,h=canvas.height,cx=w/2,cy=h/2;
+  // Pitch → cents, note
+  let cents=0, note='—';
+  if(lastPitch>0){ const midi=69+12*Math.log2(lastPitch/(A4||440)); const r=Math.round(midi); const names=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B']; note=`${names[(r%12+12)%12]}${Math.floor(r/12)-1}`; cents=(midi-r)*100; }
+  centsLive.textContent=isFinite(cents)?cents.toFixed(1):'—'; noteLive.textContent=note; clarityLive.textContent=Number.isFinite(lastClarity)?lastClarity.toFixed(2):'—'; f0Live.textContent=(lastPitch>0)?lastPitch.toFixed(1):'—';
+
+  // Values
+  const vals={ formantF1:f1Hz||0, formantF2:f2Hz||0, absCentroid:absCent||0, relCentroid:(lastPitch>0?relCent:0), yinClarity:(Number.isFinite(lastClarity)?lastClarity:0) };
+
+  // Y
+  const ys=yState[yMetric.value], yUnit=PRESETS[yMetric.value].unit;
+  let yVal=vals[yMetric.value]; if(!isFinite(yVal)||(yMetric.value!=='yinClarity' && yVal<=0)) yVal=ys.target;
+  // per-metric smoothing for Y (EMA)
+  const kY='__ysm'; if(!ys[kY]) ys[kY]=yVal; ys[kY]= (+ySmoothNum.value)*yVal + (1-+ySmoothNum.value)*ys[kY];
+  yVal=ys[kY];
+  yLive.textContent= (yMetric.value==='yinClarity') ? yVal.toFixed(2) : `${yVal.toFixed(1)} ${yUnit==='ratio'?'':'Hz'}`;
+  let yNorm = (ys.range>0)? (yVal-ys.target)/ys.range : 0; yNorm=Math.max(-2,Math.min(2,yNorm));
+  const yMapped = curveMap(yNorm, yMap.value, +yCurveNum.value);
+
+  // Consistency
+  const now=performance.now(); pushHist(now, isFinite(cents)?cents:0, yNorm, +jitWinNum.value);
+  const pj=stdOf(hist,h=>h.c), tj=stdOf(hist,h=>h.y); pjLive.textContent=pj.toFixed(1); tjLive.textContent=tj.toFixed(3);
+  const pn=Math.min(1, pj/(+pjNormNum.value||6)); const tn=Math.min(1, tj/(+tjNormNum.value||0.18)); const wp=+wPitchNum.value, wt=+wToneNum.value, wsum=(wp+wt)||1;
+  const stability=clamp(1 - (wp/wsum)*pn - (wt/wsum)*tn, 0, 1); stabLive.textContent=stability.toFixed(2);
+
+  // Map to canvas
+  const xInset=70,yInset=70, halfSpanX=(w/2-xInset), halfSpanY=(h/2-yInset);
+  const x = cx + Math.max(-50,Math.min(50,cents))/50 * halfSpanX;
+  const y = cy - Math.max(-1,Math.min(1,yMapped)) * halfSpanY;
+
+  // Z size
+  const zs=zState[zMetric.value], zUnit=PRESETS[zMetric.value].unit;
+  let zVal=vals[zMetric.value]; if(!isFinite(zVal)||(zMetric.value!=='yinClarity'&&zVal<=0)) zVal=zs.target;
+  const kZ='__zsm'; if(!zs[kZ]) zs[kZ]=zVal; zs[kZ]= (+zSmoothNum.value)*zVal + (1-+zSmoothNum.value)*zs[kZ]; zVal=zs[kZ];
+  zLive.textContent=(zMetric.value==='yinClarity') ? zVal.toFixed(2) : `${zVal.toFixed(1)} ${zUnit==='ratio'?'':'Hz'}`;
+  const zDiff=Math.abs((zVal - zs.target)/(zs.range||1)); const zShape=Math.abs(curveMap(Math.min(1,zDiff), zMap.value, +zCurveNum.value));
+  const maxPx=+zMaxPxNum.value||180; const diamPx=Math.max(minDiamPx, minDiamPx + zShape*(maxPx - minDiamPx)); const radius=diamPx/2; diamLive.textContent=Math.round(diamPx);
+
+  // Trail length
+  const TRAIL_MS = (+trailBaseNum.value||500) + stability*((+trailMaxNum.value||3000) - (+trailBaseNum.value||500)); trailLive.textContent=Math.round(TRAIL_MS);
+  trailBuf.push({x,y,t:now,diam:diamPx}); while(trailBuf.length && (now - trailBuf[0].t) > TRAIL_MS) trailBuf.shift();
+
+  // Lock detection
+  const inPitch = Math.abs(cents) <= (+lockPitchNum.value||5);
+  const inY = Math.abs(yNorm) <= (+lockYNum.value||0.15);
+  const inStab = stability >= (+lockStabNum.value||0.9);
+  const inside = inPitch && inY && inStab;
+  if(inside){ if(!lockStart) lockStart=now; } else { if(lockStart){ const hold=(now-lockStart)/1000; bestHold=Math.max(bestHold,hold); lockStart=0; } }
+  const locked = lockStart && ((now - lockStart)/1000 >= (+lockHoldNum.value||2.0));
+  if(locked){ lockCount++; lockStart = now; } // continue counting successive locks
+  drawStatic(locked);
+  lockState.textContent = locked ? `LOCK: ${((now-lockStart)/1000).toFixed(1)}s` : 'LOCK: —';
+  bestHoldEl.textContent = bestHold.toFixed(1); lockCountEl.textContent=String(lockCount);
+
+  // Trail render
+  ctx.save(); ctx.lineCap='round';
+  for(let i=1;i<trailBuf.length;i++){
+    const a=trailBuf[i-1], b=trailBuf[i]; const age=(now - b.t)/TRAIL_MS; if(age>=1) continue;
+    ctx.lineWidth=(a.diam + b.diam)/2; ctx.strokeStyle=`rgba(0,200,255,${0.25*(1-age)})`;
+    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+  }
+  ctx.restore();
+
+  // Dot
+  ctx.fillStyle= locked ? 'rgba(0,210,122,0.92)' : 'rgba(0,200,255,0.85)';
+  ctx.beginPath(); ctx.arc(x,y,radius,0,Math.PI*2); ctx.fill();
+
+  // Footer status
+  statusEl.textContent = `A4: ${(+a4Num.value).toFixed(2)} Hz | Pitch: ${(lastPitch>0)?lastPitch.toFixed(1):'—'} Hz | X ${isFinite(cents)?cents.toFixed(1):'—'}¢ | Y ${yLive.textContent} | Ø ${Math.round(diamPx)} px | Stab ${stability.toFixed(2)} | RMS ${lastRMS.toFixed(3)}`;
+
+  // Debug dump
+  debugEl.textContent =
+`DEBUG
+f0        : ${(lastPitch>0)?lastPitch.toFixed(3):'—'} Hz
+cents     : ${isFinite(cents)?cents.toFixed(2):'—'}
+YIN clar  : ${Number.isFinite(lastClarity)?lastClarity.toFixed(3):'—'}
+F1 / F2   : ${(f1Hz||0).toFixed(1)} / ${(f2Hz||0).toFixed(1)} Hz
+Centroid  : abs ${(absCent||0).toFixed(1)} Hz | rel ${(relCent||0).toFixed(1)} Hz
+Y(metric) : ${yMetric.value}, target ${yState[yMetric.value].target}, range ±${yState[yMetric.value].range}, norm ${yNorm.toFixed(3)}
+Z(metric) : ${zMetric.value}, target ${zState[zMetric.value].target}, range ±${zState[zMetric.value].range}, diff ${(zDiff||0).toFixed(3)}
+PJ / TJ   : ${pj.toFixed(3)} ¢ / ${tj.toFixed(4)} (norm ${pn.toFixed(3)} / ${tn.toFixed(3)})
+Stability : ${stability.toFixed(3)}
+Trail (ms): ${Math.round(TRAIL_MS)}
+Lock thr  : pitch ≤ ${(+lockPitchNum.value).toFixed(1)}¢, Y ≤ ${(+lockYNum.value).toFixed(2)}, stab ≥ ${(+lockStabNum.value).toFixed(2)}, hold ${(+lockHoldNum.value).toFixed(1)}s
+Method    : ${pMethod.value}, EMA α ${pitchEMA}, Kalman ${kalmanOn.value} (Q ${kQv}, R0 ${kRv})
+HS refine : harmonics ${hsCount}, window ${hsWindow}¢, weight ${hybWeight}
+A4 adapt  : ${a4Adapt.value}, rate ${a4RateVal}¢/s, gate ≥ ${a4GateVal}, cum drift ${a4CumCents.toFixed(2)}¢
+RMS       : ${lastRMS.toFixed(4)}  |  A4 ${(+a4Num.value).toFixed(2)} Hz`;
+
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>
+
+<script>
+/* Start gate last */
+</script>
+</body>
+</html>
